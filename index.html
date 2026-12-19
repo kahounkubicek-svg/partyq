@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0b0f">
+<title>PartyQ – společná fronta</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+<style>
+  body{background:#0b0b0f;-webkit-tap-highlight-color:transparent}
+  .card{background:#15151c;border:1px solid #25252f;border-radius:1rem}
+  .btn{border-radius:.75rem;padding:.65rem 1rem;font-weight:600;transition:transform .08s,opacity .15s}
+  .btn:active{transform:scale(.97)}
+  .btn-g{background:#1db954;color:#000}
+  .btn-d{background:#25252f;color:#e4e4e7}
+  .inp{background:#0f0f14;border:1px solid #2c2c38;border-radius:.75rem;padding:.7rem .9rem;width:100%;outline:none}
+  .inp:focus{border-color:#1db954}
+  .chip{border:1px solid #2c2c38;border-radius:999px;padding:.45rem .85rem;font-size:.9rem}
+  .chip.on{background:#1db954;color:#000;border-color:#1db954;font-weight:600}
+  .tab{flex:1;padding:.8rem 0;font-weight:600;color:#71717a}
+  .tab.on{color:#1db954}
+  .bar{height:6px;background:#25252f;border-radius:99px;overflow:hidden}
+  .bar>div{height:100%;background:#1db954}
+  img.cov{width:48px;height:48px;border-radius:.5rem;object-fit:cover;background:#25252f;flex:none}
+  .toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#1db954;color:#000;padding:.6rem 1rem;border-radius:.75rem;font-weight:600;z-index:50}
+</style>
+</head>
+<body class="text-zinc-100 min-h-screen">
+<div id="app" class="max-w-xl mx-auto p-4 pb-28"></div>
+
+<script type="module">
+/* ======================= KONFIGURACE ======================= */
+// 1) Firebase config (Firebase console → Project settings → Your apps → Web app)
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyA0ea1lrXK4qr5ZQvcWYlovp1vMTAYETio",
+  authDomain: "karty-hospoda.firebaseapp.com",
+  projectId: "karty-hospoda",
+  storageBucket: "karty-hospoda.firebasestorage.app",
+  messagingSenderId: "998922695041",
+  appId: "1:998922695041:web:89726985a2f35ce2773880"
+};
+// 2) Spotify Client ID (developer.spotify.com/dashboard). Může zůstat prázdné – host ho zadá v appce.
+const SPOTIFY_CLIENT_ID = "";
+/* =========================================================== */
+
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
+import { getFirestore, doc, setDoc, getDoc, updateDoc, deleteDoc, collection, addDoc, onSnapshot }
+  from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+
+const COL = 'partyq_rooms';
+const LEAD_MS = 25000;          // kolik ms před koncem songu se do Spotify fronty pošle další
+const MAX_PENDING = 3;          // max čekajících songů na hosta
+const GENRES = [
+  {id:'pop',label:'Pop',q:'genre:pop',pq:'pop hits'},
+  {id:'party',label:'Party hity',q:'genre:"dance pop"',pq:'party hits'},
+  {id:'rock',label:'Rock',q:'genre:rock',pq:'rock classics'},
+  {id:'hiphop',label:'Hip hop',q:'genre:"hip hop"',pq:'hip hop hits'},
+  {id:'czrap',label:'CZ/SK rap',q:'genre:"czech hip hop"',pq:'český rap'},
+  {id:'czpop',label:'České hity',q:'genre:"czech pop"',pq:'české hity'},
+  {id:'edm',label:'EDM',q:'genre:edm',pq:'edm bangers'},
+  {id:'house',label:'House',q:'genre:house',pq:'house music'},
+  {id:'techno',label:'Techno',q:'genre:techno',pq:'techno'},
+  {id:'dnb',label:'Drum & bass',q:'genre:"drum and bass"',pq:'drum and bass'},
+  {id:'rnb',label:'R&B',q:'genre:"r&b"',pq:'r&b hits'},
+  {id:'indie',label:'Indie',q:'genre:indie',pq:'indie hits'},
+  {id:'metal',label:'Metal',q:'genre:metal',pq:'metal'},
+  {id:'punk',label:'Punk',q:'genre:punk',pq:'punk rock'},
+  {id:'latino',label:'Latino',q:'genre:reggaeton',pq:'reggaeton hits'},
+  {id:'disco',label:'Disco',q:'genre:disco',pq:'disco classics'},
+  {id:'80s',label:'80s',q:'year:1980-1989',pq:'80s hits'},
+  {id:'90s',label:'90s',q:'year:1990-1999',pq:'90s hits'},
+  {id:'00s',label:'2000s',q:'year:2000-2009',pq:'2000s hits'},
+  {id:'now',label:'Novinky',q:'year:2025-2026',pq:'new music hits'},
+];
+const G = id => GENRES.find(g => g.id === id);
+
+/* ---------- utils ---------- */
+const $ = s => document.querySelector(s);
+const app = $('#app');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const BASE = location.origin + location.pathname;
+const params = new URLSearchParams(location.search);
+const LS = {
+  get: k => { try { return localStorage.getItem('pq_' + k); } catch { return null; } },
+  set: (k, v) => { try { v == null ? localStorage.removeItem('pq_' + k) : localStorage.setItem('pq_' + k, v); } catch {} }
+};
+const rnd = n => Math.floor(Math.random() * n);
+const pickOne = a => a[rnd(a.length)];
+function toast(t){ const d=document.createElement('div'); d.className='toast'; d.textContent=t; document.body.appendChild(d); setTimeout(()=>d.remove(),2200); }
+const fmt = ms => { const s=Math.max(0,Math.round(ms/1000)); return Math.floor(s/60)+':'+String(s%60).padStart(2,'0'); };
+let GID = LS.get('gid'); if (!GID) { GID = Math.random().toString(36).slice(2, 10); LS.set('gid', GID); }
+const trackRow = (t, right='') => `
+  <div class="flex items-center gap-3 py-2">
+    <img class="cov" src="${esc(t.img||'')}" alt="" loading="lazy">
+    <div class="min-w-0 flex-1"><div class="font-semibold truncate">${esc(t.name)}</div>
+      <div class="text-sm text-zinc-400 truncate">${esc(t.artist)}</div></div>${right}
+  </div>`;
+
+const configured = FIREBASE_CONFIG.apiKey && !FIREBASE_CONFIG.apiKey.startsWith('VLOZ');
+let db;
+
+/* ====================== SPOTIFY AUTH (PKCE) ====================== */
+const clientId = () => SPOTIFY_CLIENT_ID || LS.get('client') || '';
+function randHex(n){ const a=new Uint8Array(n); crypto.getRandomValues(a); return Array.from(a,b=>b.toString(16).padStart(2,'0')).join(''); }
+async function challenge(v){
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(v));
+  return btoa(String.fromCharCode(...new Uint8Array(d))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+async function spotifyLogin(){
+  const v = randHex(48), st = randHex(8);
+  LS.set('verifier', v); LS.set('state', st);
+  const q = new URLSearchParams({
+    response_type:'code', client_id:clientId(), redirect_uri:BASE, state:st,
+    scope:'user-read-playback-state user-modify-playback-state user-read-currently-playing',
+    code_challenge_method:'S256', code_challenge: await challenge(v)
+  });
+  location.href = 'https://accounts.spotify.com/authorize?' + q;
+}
+async function tokenReq(body){
+  const r = await fetch('https://accounts.spotify.com/api/token', {
+    method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({client_id:clientId(), ...body})
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error_description || j.error || 'token error');
+  LS.set('access', j.access_token);
+  LS.set('exp', String(Date.now() + (j.expires_in - 60) * 1000));
+  if (j.refresh_token) LS.set('refresh', j.refresh_token);
+}
+async function handleCallback(){
+  if (params.get('state') !== LS.get('state')) throw new Error('Neplatný state – zkus přihlášení znovu');
+  await tokenReq({grant_type:'authorization_code', code:params.get('code'), redirect_uri:BASE, code_verifier:LS.get('verifier')});
+}
+async function token(){
+  if (LS.get('access') && Date.now() < +LS.get('exp')) return LS.get('access');
+  await tokenReq({grant_type:'refresh_token', refresh_token:LS.get('refresh')});
+  return LS.get('access');
+}
+async function sp(path, opts = {}, retry = true){
+  const r = await fetch('https://api.spotify.com/v1' + path, {
+    ...opts, headers:{Authorization:'Bearer ' + await token(), 'Content-Type':'application/json'}
+  });
+  if (r.status === 401 && retry){ LS.set('exp','0'); return sp(path, opts, false); }
+  if (r.status === 429){ const w=(+r.headers.get('Retry-After')||2)*1000; await new Promise(s=>setTimeout(s,w)); return sp(path, opts, false); }
+  const txt = await r.text();
+  if (!r.ok){ let m=txt; try{ m=JSON.parse(txt).error.message; }catch{} throw new Error(m || ('HTTP ' + r.status)); }
+  if (!txt) return null;
+  try { return JSON.parse(txt); } catch { return null; }
+}
+const slim = t => ({
+  uri:t.uri, id:t.id, name:t.name, dur:t.duration_ms,
+  artist:(t.artists||[]).map(a=>a.name).join(', '),
+  artistIds:(t.artists||[]).map(a=>a.id).filter(Boolean),
+  img:(t.album?.images||[]).slice(-1)[0]?.url || ''
+});
+
+/* ============================ ROUTER ============================ */
+async function main(){
+  if (!configured) return renderSetup();
+  db = getFirestore(initializeApp(FIREBASE_CONFIG));
+  if (params.get('error')) { history.replaceState({},'',BASE+'?host'); toast('Spotify přihlášení zrušeno'); return startHost(); }
+  if (params.get('code') && params.get('state')){
+    try { await handleCallback(); } catch(e){ alert(e.message); }
+    history.replaceState({}, '', BASE + '?host');
+    return startHost();
+  }
+  if (params.has('host')) return startHost();
+  const room = (params.get('room') || '').toUpperCase().trim();
+  if (room) return startGuest(room);
+  renderLanding();
+}
+
+function renderSetup(){
+  app.innerHTML = `<div class="card p-5 mt-6 space-y-3">
+    <h1 class="text-2xl font-bold">PartyQ – chybí nastavení</h1>
+    <p class="text-zinc-400">Otevři <code>index.html</code> a doplň <b>FIREBASE_CONFIG</b> nahoře v souboru.</p></div>`;
+}
+
+function renderLanding(){
+  app.innerHTML = `
+  <div class="pt-10 text-center">
+    <div class="text-5xl">🎧</div>
+    <h1 class="text-3xl font-extrabold mt-3">PartyQ</h1>
+    <p class="text-zinc-400 mt-1">Házej songy do společné fronty</p>
+  </div>
+  <div class="card p-5 mt-8 space-y-3">
+    <label class="text-sm text-zinc-400">Kód místnosti</label>
+    <input id="code" class="inp text-center text-2xl tracking-[.4em] uppercase font-bold" maxlength="4" placeholder="ABCD" autocomplete="off">
+    <button id="join" class="btn btn-g w-full">Připojit se</button>
+  </div>
+  <div class="text-center mt-6"><a href="?host" class="text-zinc-500 underline">Jsem DJ (host)</a></div>`;
+  const go = () => { const c=$('#code').value.toUpperCase().trim(); if (c.length===4) location.href = BASE + '?room=' + c; };
+  $('#join').onclick = go;
+  $('#code').onkeydown = e => { if (e.key === 'Enter') go(); };
+}
+
+/* ============================== HOST ============================== */
+const S = { room:null, requests:{}, tally:{}, voters:0, lastServed:{}, played:new Set(), np:null, curId:null,
+            pushedFor:null, recentArtists:[], status:'…', isPlaying:false, autofill:LS.get('autofill')!=='0', nextAuto:null, lastPub:'', busy:false };
+
+function startHost(){
+  if (!LS.get('refresh') || !clientId()) return renderHostLogin();
+  initHost().catch(e => { app.innerHTML = `<div class="card p-5 mt-6">Chyba: ${esc(e.message)}</div>`; });
+}
+
+function renderHostLogin(){
+  app.innerHTML = `
+  <div class="card p-5 mt-6 space-y-4">
+    <h1 class="text-2xl font-bold">🎧 PartyQ – DJ režim</h1>
+    <p class="text-zinc-400 text-sm">Přihlas svůj Spotify (Premium). Hraje se z tvého účtu, hosté jen posílají songy a hlasují pro žánry.</p>
+    ${SPOTIFY_CLIENT_ID ? '' : `
+      <div><label class="text-sm text-zinc-400">Spotify Client ID</label>
+      <input id="cid" class="inp mt-1 font-mono text-sm" value="${esc(LS.get('client')||'')}" placeholder="32 znaků z developer.spotify.com"></div>
+      <p class="text-xs text-zinc-500">Redirect URI v Spotify appce musí být přesně: <code class="text-zinc-300 break-all">${esc(BASE)}</code></p>`}
+    <button id="login" class="btn btn-g w-full">Přihlásit přes Spotify</button>
+  </div>`;
+  $('#login').onclick = () => {
+    if (!SPOTIFY_CLIENT_ID){ const c=$('#cid').value.trim(); if (c.length<20) return toast('Vlož Client ID'); LS.set('client', c); }
+    spotifyLogin();
+  };
+}
+
+const roomRef = () => doc(db, COL, S.room);
+const reqRef = id => doc(db, COL, S.room, 'requests', id);
+const tsv = t => typeof t === 'number' ? t : (t?.toMillis?.() ?? Date.now());
+
+async function initHost(){
+  let code = LS.get('room');
+  if (code){ const s = await getDoc(doc(db, COL, code)); if (s.exists()) S.lastServed = s.data().lastServed || {}; else code = null; }
+  if (!code){
+    const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+    for (let i=0; i<10; i++){ code = Array.from({length:4},()=>A[rnd(A.length)]).join(''); if (!(await getDoc(doc(db,COL,code))).exists()) break; }
+    await setDoc(doc(db, COL, code), { created:Date.now(), nowPlaying:null, upcoming:[], tally:{}, lastServed:{} });
+    LS.set('room', code);
+  }
+  S.room = code;
+  renderHostShell();
+
+  onSnapshot(collection(db, COL, S.room, 'requests'), snap => {
+    snap.docChanges().forEach(ch => {
+      if (ch.type === 'removed') delete S.requests[ch.doc.id];
+      else S.requests[ch.doc.id] = { ...ch.doc.data(), _id: ch.doc.id };
+    });
+    renderHostQueue(); publish();
+  });
+  onSnapshot(collection(db, COL, S.room, 'votes'), snap => {
+    const t = {}; let n = 0;
+    snap.forEach(d => { const g = d.data().genres || []; if (g.length) n++; g.forEach(x => t[x] = (t[x]||0) + 1); });
+    S.tally = t; S.voters = n; renderHostGenres(); publish();
+  });
+  onSnapshot(collection(db, COL, S.room, 'searches'), snap => {
+    snap.docChanges().forEach(ch => {
+      const d = ch.doc.data();
+      if (ch.type === 'added' && !d.results && Date.now() - (d.createdAt||0) < 60000) answerSearch(ch.doc.id, d.q);
+    });
+  });
+
+  tick(); setInterval(tick, 3000);
+}
+
+async function answerSearch(id, q){
+  const ref = doc(db, COL, S.room, 'searches', id);
+  try {
+    const r = await sp('/search?type=track&limit=10&market=from_token&q=' + encodeURIComponent(String(q).slice(0,100)));
+    await updateDoc(ref, { results: (r?.tracks?.items || []).filter(Boolean).map(slim) });
+  } catch(e){ updateDoc(ref, { results: [], error: e.message }).catch(()=>{}); }
+}
+
+function computeUpcoming(){
+  const pend = Object.values(S.requests).filter(r => r.status === 'pending').sort((a,b) => tsv(a.createdAt) - tsv(b.createdAt));
+  const by = {}; pend.forEach(r => (by[r.guestId] ??= []).push(r));
+  const guests = Object.keys(by).sort((a,b) => (S.lastServed[a]||0) - (S.lastServed[b]||0) || tsv(by[a][0].createdAt) - tsv(by[b][0].createdAt));
+  const out = []; let i = 0, more = true;
+  while (more){ more = false; for (const g of guests){ if (by[g][i]){ out.push(by[g][i]); more = true; } } i++; }
+  return out;
+}
+
+function pickGenre(){
+  const e = Object.entries(S.tally).filter(([k]) => G(k));
+  if (!e.length) return LS.get('defgenre') || 'party';
+  let sum = e.reduce((s,[,v]) => s+v, 0), r = Math.random() * sum;
+  for (const [k,v] of e){ if ((r -= v) < 0) return k; }
+  return e[0][0];
+}
+
+async function genreTrack(gid){
+  const g = G(gid) || G('party');
+  // BANGER MODE: jen první stránky výsledků (nejpopulárnější), preferuj vysokou popularitu, neopakuj interpreta
+  const okArtist = t => !(t.artists||[]).some(a => S.recentArtists.includes(a.id));
+  for (let a = 0; a < 4; a++){
+    try {
+      const off = rnd(a === 0 ? 60 : a === 1 ? 30 : 10);
+      const r = await sp(`/search?type=track&limit=10&market=from_token&offset=${off}&q=${encodeURIComponent(g.q)}`);
+      let items = (r?.tracks?.items || []).filter(t => t && !S.played.has(t.id));
+      if (a < 3) items = items.filter(okArtist);
+      if (items.some(t => typeof t.popularity === 'number')){
+        const hot = items.filter(t => (t.popularity||0) >= (a === 0 ? 65 : 50));
+        if (hot.length) items = hot; else if (a < 2) continue;
+      }
+      if (items.length) return slim(pickOne(items));
+    } catch {}
+  }
+  // záloha: náhodný song z veřejného playlistu k žánru
+  try {
+    const r = await sp(`/search?type=playlist&limit=10&q=${encodeURIComponent(g.pq)}`);
+    const pls = (r?.playlists?.items || []).filter(Boolean);
+    if (!pls.length) return null;
+    const pl = pickOne(pls);
+    let tr = null;
+    for (const ep of ['items','tracks']){
+      try { tr = await sp(`/playlists/${pl.id}/${ep}?limit=50&market=from_token&offset=${rnd(20)}`); if (tr) break; } catch {}
+    }
+    const items = (tr?.items || []).map(i => i.track || i.item).filter(t => t && t.type === 'track' && t.uri && !S.played.has(t.id));
+    if (items.length) return slim(pickOne(items));
+  } catch {}
+  return null;
+}
+
+async function nextTrack(){
+  const up = computeUpcoming();
+  if (up.length) return { tr: up[0], req: up[0] };
+  if (!S.autofill) return null;
+  const gid = pickGenre(); const tr = await genreTrack(gid);
+  return tr ? { tr: { ...tr, auto: gid } } : null;
+}
+
+async function commitPushed(n){
+  S.played.add(n.tr.id);
+  if (n.tr.artistIds) { S.recentArtists = [...n.tr.artistIds, ...S.recentArtists].slice(0, 8); }
+  if (n.req){
+    S.lastServed[n.req.guestId] = Date.now();
+    await updateDoc(reqRef(n.req._id), { status:'queued', queuedAt:Date.now() }).catch(()=>{});
+  }
+  S.nextAuto = n.req ? null : n.tr;
+}
+
+async function pushNext(){
+  const n = await nextTrack(); if (!n) return false;
+  await sp('/me/player/queue?uri=' + encodeURIComponent(n.tr.uri), { method:'POST' });
+  await commitPushed(n);
+  return true;
+}
+
+async function startPlayback(){
+  try {
+    const d = await sp('/me/player/devices');
+    const dev = (d?.devices || []).find(x => x.is_active) || (d?.devices || [])[0];
+    if (!dev) return toast('Žádné zařízení – otevři Spotify appku');
+    const n = await nextTrack();
+    if (!n) return toast('Fronta je prázdná a auto-žánr vypnutý');
+    await sp('/me/player/play?device_id=' + dev.id, { method:'PUT', body: JSON.stringify({ uris:[n.tr.uri] }) });
+    await commitPushed(n); S.nextAuto = null;
+    setTimeout(tick, 1200);
+  } catch(e){ toast('Chyba: ' + e.message); }
+}
+
+function markPlayed(uri){
+  const r = Object.values(S.requests).find(x => x.uri === uri && x.status === 'queued');
+  if (r) updateDoc(reqRef(r._id), { status:'played', playedAt:Date.now() }).catch(()=>{});
+}
+
+async function tick(){
+  if (S.busy) return; S.busy = true;
+  try {
+    const st = await sp('/me/player?market=from_token');
+    if (!st || !st.item){
+      S.np = null; S.isPlaying = false;
+      S.status = st ? 'Nic nehraje' : 'Žádné aktivní zařízení';
+    } else {
+      const it = st.item;
+      S.isPlaying = st.is_playing;
+      S.status = (st.is_playing ? 'Hraje' : 'Pozastaveno') + (st.device?.name ? ' · ' + st.device.name : '');
+      if (it.id !== S.curId){
+        S.curId = it.id; S.pushedFor = null; S.played.add(it.id); markPlayed(it.uri);
+        S.recentArtists = [...(it.artists||[]).map(a=>a.id), ...S.recentArtists].slice(0, 8);
+        if (S.nextAuto && S.nextAuto.id === it.id) S.nextAuto = null;
+      }
+      S.np = { ...slim(it), prog: st.progress_ms };
+      if (st.is_playing && it.duration_ms - st.progress_ms < LEAD_MS && S.pushedFor !== it.id){
+        S.pushedFor = it.id;
+        try { await pushNext(); } catch(e){ S.status = 'Nelze přidat do fronty: ' + e.message; }
+      }
+    }
+  } catch(e){ S.status = 'Chyba: ' + e.message; }
+  finally { S.busy = false; renderHostNow(); renderHostQueue(); publish(); }
+}
+
+function publish(){
+  if (!S.room) return;
+  const up = computeUpcoming().slice(0, 20).map(r => ({ name:r.name, artist:r.artist, img:r.img, guestName:r.guestName, guestId:r.guestId }));
+  const data = {
+    nowPlaying: S.np ? { name:S.np.name, artist:S.np.artist, img:S.np.img, dur:S.np.dur||0, prog:S.np.prog||0, at:Date.now(), playing:S.isPlaying } : null,
+    upcoming: up, tally: S.tally, lastServed: S.lastServed,
+    autofill: S.autofill, nextGenre: S.autofill ? (G(pickGenreDeterministic())?.label || '') : ''
+  };
+  const key = JSON.stringify({ ...data, nowPlaying: data.nowPlaying && { ...data.nowPlaying, prog: Math.round((data.nowPlaying.prog)/15000), at:0 } });
+  if (key === S.lastPub) return;
+  S.lastPub = key;
+  updateDoc(roomRef(), data).catch(()=>{});
+}
+function pickGenreDeterministic(){
+  const e = Object.entries(S.tally).sort((a,b) => b[1]-a[1]);
+  return e.length ? e[0][0] : (LS.get('defgenre') || 'party');
+}
+
+function renderHostShell(){
+  const url = BASE + '?room=' + S.room;
+  app.innerHTML = `
+  <div class="flex items-center justify-between mb-4">
+    <h1 class="text-xl font-extrabold">🎧 PartyQ <span class="text-zinc-500 font-medium text-base">DJ</span></h1>
+    <button id="newroom" class="text-sm text-zinc-500 underline">Nová místnost</button>
+  </div>
+  <div class="card p-4 flex gap-4 items-center">
+    <div id="qr" class="bg-white p-2 rounded-lg flex-none"></div>
+    <div class="min-w-0">
+      <div class="text-sm text-zinc-400">Kód místnosti</div>
+      <div class="text-4xl font-extrabold tracking-[.25em] text-[#1db954]">${S.room}</div>
+      <div class="text-xs text-zinc-500 break-all mt-1">${esc(url)}</div>
+      <button id="copy" class="btn btn-d text-sm mt-2 py-1.5">Kopírovat odkaz</button>
+    </div>
+  </div>
+  <div class="card p-4 mt-4" id="now"></div>
+  <div class="card p-4 mt-4">
+    <div class="flex items-center justify-between">
+      <h2 class="font-bold">Další na řadě</h2>
+      <span class="text-xs text-zinc-500">férově střídá hosty</span>
+    </div>
+    <div id="queue" class="mt-1 divide-y divide-zinc-800"></div>
+  </div>
+  <div class="card p-4 mt-4">
+    <div class="flex items-center justify-between">
+      <h2 class="font-bold">Žánry od hostů</h2>
+      <label class="flex items-center gap-2 text-sm"><input id="auto" type="checkbox" class="accent-[#1db954] w-4 h-4" ${S.autofill?'checked':''}> Auto-doplňovat</label>
+    </div>
+    <p class="text-xs text-zinc-500 mt-1">Když nikdo nic nepošle, appka vybere song z žánru podle hlasů (vážená náhoda).</p>
+    <div id="genres" class="mt-3 space-y-2"></div>
+    <div class="mt-3 flex items-center gap-2 text-sm"><span class="text-zinc-400">Výchozí žánr:</span>
+      <select id="defg" class="inp py-1.5 w-auto">${GENRES.map(g=>`<option value="${g.id}" ${ (LS.get('defgenre')||'party')===g.id?'selected':''}>${g.label}</option>`).join('')}</select></div>
+  </div>
+  <div class="text-center mt-6"><button id="logout" class="text-xs text-zinc-600 underline">Odhlásit Spotify</button></div>`;
+  new QRCode($('#qr'), { text:url, width:120, height:120, colorDark:'#000', colorLight:'#fff' });
+  $('#copy').onclick = () => navigator.clipboard.writeText(url).then(() => toast('Odkaz zkopírován'));
+  $('#auto').onchange = e => { S.autofill = e.target.checked; LS.set('autofill', S.autofill?'1':'0'); publish(); };
+  $('#defg').onchange = e => { LS.set('defgenre', e.target.value); publish(); };
+  $('#newroom').onclick = () => { if (confirm('Založit novou místnost? Hosté se budou muset připojit znovu.')){ LS.set('room', null); location.reload(); } };
+  $('#logout').onclick = () => { ['access','refresh','exp'].forEach(k => LS.set(k, null)); location.reload(); };
+  renderHostNow(); renderHostQueue(); renderHostGenres();
+}
+
+function renderHostNow(){
+  const el = $('#now'); if (!el) return;
+  const np = S.np;
+  el.innerHTML = `
+    <div class="flex items-center justify-between"><h2 class="font-bold">Právě hraje</h2><span class="text-xs text-zinc-500">${esc(S.status)}</span></div>
+    ${np ? `${trackRow(np)}
+      <div class="bar mt-1"><div style="width:${Math.min(100, (np.prog/(np.dur||1))*100)}%"></div></div>
+      <div class="flex justify-between text-xs text-zinc-500 mt-1"><span>${fmt(np.prog)}</span><span>${fmt(np.dur)}</span></div>`
+      : `<p class="text-zinc-400 text-sm mt-2">Otevři Spotify na zařízení (repro, PC, mobil) a klikni na Start.</p>`}
+    <div class="flex gap-2 mt-3">
+      ${np ? `<button id="pp" class="btn btn-d flex-1">${S.isPlaying ? '⏸ Pauza' : '▶ Hrát'}</button>
+              <button id="skip" class="btn btn-g flex-1">⏭ Další</button>`
+           : `<button id="start" class="btn btn-g flex-1">▶ Start</button>`}
+    </div>
+    ${S.nextAuto ? `<p class="text-xs text-zinc-500 mt-2">Ve Spotify frontě (auto ${esc(G(S.nextAuto.auto)?.label||'')}): ${esc(S.nextAuto.name)} – ${esc(S.nextAuto.artist)}</p>` : ''}`;
+  if ($('#start')) $('#start').onclick = startPlayback;
+  if ($('#pp')) $('#pp').onclick = async () => {
+    try { await sp('/me/player/' + (S.isPlaying ? 'pause' : 'play'), { method:'PUT' }); setTimeout(tick, 600); } catch(e){ toast(e.message); }
+  };
+  if ($('#skip')) $('#skip').onclick = async () => {
+    try {
+      if (S.pushedFor !== S.curId){ S.pushedFor = S.curId; await pushNext(); }
+      await sp('/me/player/next', { method:'POST' }); setTimeout(tick, 900);
+    } catch(e){ toast(e.message); }
+  };
+}
+
+function renderHostQueue(){
+  const el = $('#queue'); if (!el) return;
+  const up = computeUpcoming();
+  el.innerHTML = up.length ? up.map((r,i) => trackRow(r, `
+      <div class="text-right flex-none"><div class="text-xs text-zinc-400">${esc(r.guestName)}</div>
+      <button data-rm="${r._id}" class="text-xs text-red-400 mt-1">odebrat</button></div>`)).join('')
+    : `<p class="text-sm text-zinc-500 py-3">Zatím nic. ${S.autofill ? 'Hraje auto-žánr: <b class="text-zinc-300">' + esc(G(pickGenreDeterministic())?.label||'') + '</b>' : ''}</p>`;
+  el.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => updateDoc(reqRef(b.dataset.rm), { status:'removed' }));
+}
+
+function renderHostGenres(){
+  const el = $('#genres'); if (!el) return;
+  const e = Object.entries(S.tally).filter(([k]) => G(k)).sort((a,b) => b[1]-a[1]);
+  const max = e.length ? e[0][1] : 1;
+  el.innerHTML = e.length ? e.map(([k,v]) => `
+    <div class="flex items-center gap-3 text-sm"><span class="w-24 truncate">${esc(G(k).label)}</span>
+      <div class="bar flex-1"><div style="width:${v/max*100}%"></div></div><span class="w-6 text-right text-zinc-400">${v}</span></div>`).join('')
+    + `<p class="text-xs text-zinc-500">Hlasovalo hostů: ${S.voters}</p>`
+    : `<p class="text-sm text-zinc-500">Zatím nikdo nehlasoval.</p>`;
+}
+
+/* ============================== GUEST ============================== */
+const U = { room:null, name:LS.get('name')||'', roomData:{}, mine:[], allPending:[], myGenres:[], tab:'search' };
+
+async function startGuest(room){
+  const s = await getDoc(doc(db, COL, room));
+  if (!s.exists()){ renderLanding(); toast('Místnost ' + room + ' neexistuje'); return; }
+  U.room = room;
+  if (!U.name) return renderName();
+  renderGuest();
+}
+
+function renderName(){
+  app.innerHTML = `
+  <div class="card p-5 mt-10 space-y-3">
+    <h1 class="text-2xl font-bold">Jak ti říkají? 🎶</h1>
+    <input id="nm" class="inp" maxlength="20" placeholder="Tvoje jméno" value="${esc(U.name)}">
+    <button id="ok" class="btn btn-g w-full">Pokračovat</button>
+  </div>`;
+  const go = () => { const n = $('#nm').value.trim(); if (!n) return; U.name = n; LS.set('name', n); renderGuest(); };
+  $('#ok').onclick = go; $('#nm').onkeydown = e => { if (e.key==='Enter') go(); }; $('#nm').focus();
+}
+
+function renderGuest(){
+  app.innerHTML = `
+  <div class="flex items-center justify-between mb-3">
+    <h1 class="text-xl font-extrabold">🎧 PartyQ <span class="text-[#1db954] tracking-widest">${U.room}</span></h1>
+    <button id="chn" class="text-sm text-zinc-500">${esc(U.name)} ✎</button>
+  </div>
+  <div id="gnow" class="card p-3"></div>
+  <section id="t-search" class="mt-4">
+    <form id="sf" class="flex gap-2"><input id="sq" class="inp" placeholder="Hledej song nebo interpreta…" autocomplete="off" enterkeyhint="search">
+      <button class="btn btn-g">Hledat</button></form>
+    <div id="sres" class="mt-3 card px-3 hidden divide-y divide-zinc-800"></div>
+    <div class="mt-4"><h2 class="font-bold mb-1">Moje songy</h2><div id="mine" class="card px-3 divide-y divide-zinc-800"></div></div>
+  </section>
+  <section id="t-genres" class="mt-4 hidden">
+    <div class="card p-4">
+      <h2 class="font-bold">Na co máš náladu?</h2>
+      <p class="text-sm text-zinc-400">Vyber až 3 žánry. Když je fronta prázdná, DJ mixuje podle hlasů všech.</p>
+      <div id="chips" class="flex flex-wrap gap-2 mt-3"></div>
+    </div>
+    <div class="card p-4 mt-4"><h2 class="font-bold mb-2">Hlasy party</h2><div id="gtally" class="space-y-2"></div></div>
+  </section>
+  <section id="t-queue" class="mt-4 hidden">
+    <div class="card px-3"><div id="gqueue" class="divide-y divide-zinc-800"></div></div>
+  </section>
+  <nav class="fixed bottom-0 inset-x-0 bg-[#0f0f14]/95 backdrop-blur border-t border-zinc-800" style="padding-bottom:env(safe-area-inset-bottom)">
+    <div class="max-w-xl mx-auto flex">
+      <button class="tab" data-t="search">🔎 Přidat</button>
+      <button class="tab" data-t="genres">🎚 Žánry</button>
+      <button class="tab" data-t="queue">📜 Fronta</button>
+    </div>
+  </nav>`;
+  $('#chn').onclick = () => renderName();
+  document.querySelectorAll('.tab').forEach(b => b.onclick = () => setTab(b.dataset.t));
+  setTab(U.tab);
+  $('#sf').onsubmit = e => { e.preventDefault(); const q = $('#sq').value.trim(); if (q) guestSearch(q); $('#sq').blur(); };
+
+  onSnapshot(doc(db, COL, U.room), s => { U.roomData = s.data() || {}; renderGNow(); renderGQueue(); renderGTally(); });
+  onSnapshot(collection(db, COL, U.room, 'requests'), snap => {
+    const all = []; snap.forEach(d => all.push({ ...d.data(), _id:d.id }));
+    U.allPending = all.filter(r => r.status === 'pending');
+    U.mine = all.filter(r => r.guestId === GID && r.status !== 'removed').sort((a,b) => tsv(b.createdAt) - tsv(a.createdAt)).slice(0, 15);
+    renderMine();
+  });
+  onSnapshot(doc(db, COL, U.room, 'votes', GID), s => { U.myGenres = s.data()?.genres || []; renderChips(); });
+  setInterval(renderGNow, 1000);
+}
+
+function setTab(t){
+  U.tab = t;
+  ['search','genres','queue'].forEach(x => $('#t-' + x).classList.toggle('hidden', x !== t));
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.t === t));
+}
+
+function renderGNow(){
+  const el = $('#gnow'); if (!el) return;
+  const np = U.roomData.nowPlaying;
+  if (!np){ el.innerHTML = `<p class="text-sm text-zinc-400 p-1">Teď nic nehraje.</p>`; return; }
+  const prog = np.playing ? Math.min(np.dur, np.prog + (Date.now() - np.at)) : np.prog;
+  el.innerHTML = `<div class="text-xs text-zinc-500 px-1">${np.playing ? '▶ Právě hraje' : '⏸ Pozastaveno'}</div>${trackRow(np)}
+    <div class="bar"><div style="width:${Math.min(100, prog/(np.dur||1)*100)}%"></div></div>`;
+}
+
+let searchSeq = 0;
+async function guestSearch(q){
+  const box = $('#sres'); const my = ++searchSeq;
+  box.classList.remove('hidden'); box.innerHTML = `<p class="py-4 text-center text-zinc-400">Hledám…</p>`;
+  let unsub = () => {}, ref;
+  try { ref = await addDoc(collection(db, COL, U.room, 'searches'), { q, guestId:GID, createdAt:Date.now() }); }
+  catch(e){ box.innerHTML = `<p class="py-4 text-center text-red-400">Chyba: ${esc(e.message)}</p>`; return; }
+  const to = setTimeout(() => { unsub(); deleteDoc(ref).catch(()=>{}); if (my === searchSeq) box.innerHTML = `<p class="py-4 text-center text-zinc-400">DJ neodpovídá – má otevřenou appku?</p>`; }, 10000);
+  unsub = onSnapshot(ref, s => {
+    const d = s.data(); if (!d || !d.results) return;
+    clearTimeout(to); unsub(); deleteDoc(ref).catch(()=>{});
+    if (my !== searchSeq) return;
+    if (!d.results.length){ box.innerHTML = `<p class="py-4 text-center text-zinc-400">${d.error ? 'Chyba: ' + esc(d.error) : 'Nic nenalezeno'}</p>`; return; }
+    box.innerHTML = d.results.map((t,i) => trackRow(t, `<button data-add="${i}" class="btn btn-g py-1.5 px-3 flex-none">＋</button>`)).join('');
+    box.querySelectorAll('[data-add]').forEach(b => b.onclick = () => addSong(d.results[+b.dataset.add], b));
+  });
+}
+
+async function addSong(t, btn){
+  const myPend = U.mine.filter(r => r.status === 'pending').length;
+  if (myPend >= MAX_PENDING) return toast(`Max ${MAX_PENDING} čekající songy – počkej, až se zahrají`);
+  if (U.allPending.some(r => r.uri === t.uri)) return toast('Tenhle už ve frontě je');
+  btn.disabled = true; btn.textContent = '✓';
+  try {
+    await addDoc(collection(db, COL, U.room, 'requests'), { ...t, guestId:GID, guestName:U.name, status:'pending', createdAt:Date.now() });
+    toast('Přidáno do fronty 🎉');
+  } catch(e){ btn.disabled = false; btn.textContent = '＋'; toast('Chyba: ' + e.message); }
+}
+
+function renderMine(){
+  const el = $('#mine'); if (!el) return;
+  const lbl = { pending:'<span class="text-xs text-amber-400">čeká</span>', queued:'<span class="text-xs text-[#1db954]">hned bude</span>', played:'<span class="text-xs text-zinc-500">zahráno</span>' };
+  el.innerHTML = U.mine.length ? U.mine.map(r => trackRow(r, `<div class="flex-none text-right">${lbl[r.status]||''}
+      ${r.status==='pending' ? `<br><button data-del="${r._id}" class="text-xs text-red-400">zrušit</button>` : ''}</div>`)).join('')
+    : `<p class="text-sm text-zinc-500 py-3">Ještě jsi nic nepřidal. Najdi song nahoře 👆</p>`;
+  el.querySelectorAll('[data-del]').forEach(b => b.onclick = () => updateDoc(doc(db, COL, U.room, 'requests', b.dataset.del), { status:'removed' }));
+}
+
+function renderChips(){
+  const el = $('#chips'); if (!el) return;
+  el.innerHTML = GENRES.map(g => `<button class="chip ${U.myGenres.includes(g.id)?'on':''}" data-g="${g.id}">${esc(g.label)}</button>`).join('');
+  el.querySelectorAll('[data-g]').forEach(b => b.onclick = () => {
+    let s = [...U.myGenres]; const id = b.dataset.g;
+    if (s.includes(id)) s = s.filter(x => x !== id);
+    else { if (s.length >= 3) s.shift(); s.push(id); }
+    U.myGenres = s; renderChips();
+    setDoc(doc(db, COL, U.room, 'votes', GID), { name:U.name, genres:s, at:Date.now() });
+  });
+}
+
+function renderGTally(){
+  const el = $('#gtally'); if (!el) return;
+  const e = Object.entries(U.roomData.tally || {}).filter(([k]) => G(k)).sort((a,b) => b[1]-a[1]);
+  const max = e.length ? e[0][1] : 1;
+  el.innerHTML = e.length ? e.map(([k,v]) => `<div class="flex items-center gap-3 text-sm"><span class="w-24 truncate">${esc(G(k).label)}</span>
+      <div class="bar flex-1"><div style="width:${v/max*100}%"></div></div><span class="w-6 text-right text-zinc-400">${v}</span></div>`).join('')
+    : `<p class="text-sm text-zinc-500">Buď první, kdo hlasuje.</p>`;
+}
+
+function renderGQueue(){
+  const el = $('#gqueue'); if (!el) return;
+  const up = U.roomData.upcoming || [];
+  el.innerHTML = (up.length ? up.map((r,i) => trackRow(r, `<span class="text-xs flex-none ${r.guestId===GID?'text-[#1db954] font-semibold':'text-zinc-400'}">${r.guestId===GID?'ty':esc(r.guestName)}</span>`)).join('')
+    : `<p class="text-sm text-zinc-500 py-3">Fronta je prázdná.</p>`)
+    + (U.roomData.autofill && U.roomData.nextGenre ? `<p class="text-xs text-zinc-500 py-3">Pak DJ dohazuje: <b class="text-zinc-300">${esc(U.roomData.nextGenre)}</b></p>` : '');
+}
+
+main().catch(e => { app.innerHTML = `<div class="card p-5 mt-6">Chyba: ${esc(e.message)}</div>`; console.error(e); });
+</script>
+</body>
+</html>
